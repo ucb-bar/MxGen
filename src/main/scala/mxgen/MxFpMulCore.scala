@@ -34,12 +34,12 @@ class MxFpMulCore(val config: MxConfig, lut: Boolean) extends Module {
 
   val actType: MxTypeBundle = if (config.needsRuntimeActType) io.type_a else {
     val t = Wire(new MxTypeBundle())
-    val f = config.actFormats.head
+    val f = config.actArrayFormats.head
     t.exp := f.expWidth.U; t.sig := f.sigWidth.U; t
   }
   val weiType: MxTypeBundle = if (config.needsRuntimeWeiType) io.type_w else {
     val t = Wire(new MxTypeBundle())
-    val f = config.weiFormats.head
+    val f = config.weiArrayFormats.head
     t.exp := f.expWidth.U; t.sig := f.sigWidth.U; t
   }
   val modeWire: mxMode = if (config.needsRuntimeMode) io.mode else {
@@ -128,10 +128,10 @@ class MxFpMulCore(val config: MxConfig, lut: Boolean) extends Module {
   def dualPred(quad4: Boolean): MxFormat => Boolean   = if (quad4) (_ => true) else (_.sigWidth < 4)
   def singlePred(quad4: Boolean): MxFormat => Boolean =
     if (quad4) (f => f.sigWidth >= 4 && f.expWidth >= 4) else (_.sigWidth >= 4)
-  val dualActFormats   = config.actFormats.filter(dualPred(config.actQuad4)).toSeq.sortBy(_.bitWidth)
-  val singleActFormats = config.actFormats.filter(singlePred(config.actQuad4)).toSeq.sortBy(_.bitWidth)
-  val dualWeiFormats   = config.weiFormats.filter(dualPred(config.weiQuad4)).toSeq.sortBy(_.bitWidth)
-  val singleWeiFormats = config.weiFormats.filter(singlePred(config.weiQuad4)).toSeq.sortBy(_.bitWidth)
+  val dualActFormats   = config.actArrayFormats.filter(dualPred(config.actQuad4)).toSeq.sortBy(_.bitWidth)
+  val singleActFormats = config.actArrayFormats.filter(singlePred(config.actQuad4)).toSeq.sortBy(_.bitWidth)
+  val dualWeiFormats   = config.weiArrayFormats.filter(dualPred(config.weiQuad4)).toSeq.sortBy(_.bitWidth)
+  val singleWeiFormats = config.weiArrayFormats.filter(singlePred(config.weiQuad4)).toSeq.sortBy(_.bitWidth)
 
   // --- Activation classifier -------------------------------------------------
   {

@@ -32,7 +32,7 @@ class MxPerFormatFMA(val config: MxConfig, val latency: Int = 0) extends Module 
   val _ignoredTypeW  = io.type_w
 
   val fmts: Seq[MxFormat] =
-    config.actFormats.intersect(config.weiFormats).toSeq.sortBy(_.label)
+    config.actArrayFormats.intersect(config.weiArrayFormats).toSeq.sortBy(_.label)
   require(fmts.nonEmpty,
     "MxPerFormatFMA: actFormats ∩ weiFormats must be non-empty (same-format only)")
 

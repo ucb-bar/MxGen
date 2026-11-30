@@ -223,16 +223,27 @@ case class MxConfig (
   require(weiFormats.nonEmpty, "MxConfig: weiFormats must not be empty")
   require(expAdderWidths.length == 4, "MxConfig.expAdderWidths must have 4 entries (one per lane)")
   laneOutputWidths.foreach(s => require(s.length == 4, "MxConfig.laneOutputWidths must have 4 entries"))
-  require(inActBusWidth >= MxConfig.minBusWidth(actFormats),
-    s"MxConfig: inActBusWidth=$inActBusWidth too narrow for actFormats (need >= ${MxConfig.minBusWidth(actFormats)})")
-  require(inWeiBusWidth >= MxConfig.minBusWidth(weiFormats),
-    s"MxConfig: inWeiBusWidth=$inWeiBusWidth too narrow for weiFormats (need >= ${MxConfig.minBusWidth(weiFormats)})")
-
-  // PE mode slots: modesOverride, or cartesian product of actFormats×weiFormats.
+    // PE mode slots: modesOverride, or cartesian product of actFormats×weiFormats.
   val modesSupported: List[MxPEParams] = modesOverride.getOrElse((for {
     a <- actFormats.toSeq
     w <- weiFormats.toSeq
   } yield MxPEParams.forFormatCombo(a, w)).distinct.toList)
+
+  // Array formats: a listed E3M2 that no built mode decodes natively is widened to E4M3-single before the
+  // array (single rate); the native E3M2 modes are the LUT (quad-rate) path.
+  private def native(f: MxFormat, act: Boolean): Boolean = (if (act) weiFormats else actFormats).exists(o =>
+    modesSupported.contains(if (act) MxPEParams.forFormatCombo(f, o) else MxPEParams.forFormatCombo(o, f)))
+  private def arrayFormats(fs: Set[MxFormat], act: Boolean): Set[MxFormat] =
+    if (fs.contains(MxFormat.FP6_E3M2) && !native(MxFormat.FP6_E3M2, act)) {
+      require(native(MxFormat.FP8_E4M3, act), "MxConfig: E3M2 without a native mode needs an E4M3-single mode")
+      fs - MxFormat.FP6_E3M2 + MxFormat.FP8_E4M3
+    } else fs
+  val actArrayFormats: Set[MxFormat] = arrayFormats(actFormats, act = true)
+  val weiArrayFormats: Set[MxFormat] = arrayFormats(weiFormats, act = false)
+  require(inActBusWidth >= MxConfig.minBusWidth(actArrayFormats),
+    s"MxConfig: inActBusWidth=$inActBusWidth too narrow for actFormats (need >= ${MxConfig.minBusWidth(actArrayFormats)})")
+  require(inWeiBusWidth >= MxConfig.minBusWidth(weiArrayFormats),
+    s"MxConfig: inWeiBusWidth=$inWeiBusWidth too narrow for weiFormats (need >= ${MxConfig.minBusWidth(weiArrayFormats)})")
 
   // Hardware widths derived from modes
   val inPE_act_width:      Int = modesSupported.map(_.actWidth).max
@@ -289,8 +300,8 @@ case class MxConfig (
     val sng = if (quad4) Set.empty[MxFormat] else fs.filter(_.sigWidth >= 4)
     if (sng.isEmpty) 0 else sng.map(_.expWidth).max
   }
-  val inActExpBusWidth: Int = Seq(inActBusWidth - inPE_act_totalWidth, dualExpNeed(actFormats, actQuad4), sngExpNeed(actFormats, actQuad4)).max
-  val inWeiExpBusWidth: Int = Seq(inWeiBusWidth - inPE_wei_totalWidth, dualExpNeed(weiFormats, weiQuad4), sngExpNeed(weiFormats, weiQuad4)).max
+  val inActExpBusWidth: Int = Seq(inActBusWidth - inPE_act_totalWidth, dualExpNeed(actArrayFormats, actQuad4), sngExpNeed(actArrayFormats, actQuad4)).max
+  val inWeiExpBusWidth: Int = Seq(inWeiBusWidth - inPE_wei_totalWidth, dualExpNeed(weiArrayFormats, weiQuad4), sngExpNeed(weiArrayFormats, weiQuad4)).max
 
   val fixedActInputs: Option[Int] = {
     val s = modesSupported.map(_.actInputs).toSet
@@ -302,23 +313,23 @@ case class MxConfig (
   }
 
   // determines if we need mode and type selection at runtime
-  val needsRuntimeActType: Boolean = actFormats.size > 1
-  val needsRuntimeWeiType: Boolean = weiFormats.size > 1
+  val needsRuntimeActType: Boolean = actArrayFormats.size > 1
+  val needsRuntimeWeiType: Boolean = weiArrayFormats.size > 1
   val needsRuntimeMode: Boolean = modesSupported.size > 1
 
   val sigWidthPairs: Set[(Int, Int)] = modesSupported.map(m => (m.actWidth, m.weiWidth)).toSet
 
   // Per-format support flags for conditional hardware generation in MxFpMul.
   def actSupportFp4   = actFormats.contains(MxFormat.FP4)
-  def actSupportFp6_0 = actFormats.contains(MxFormat.FP6_E2M3)
-  def actSupportFp6_1 = actFormats.contains(MxFormat.FP6_E3M2)
-  def actSupportFp8_0 = actFormats.contains(MxFormat.FP8_E4M3)
-  def actSupportFp8_1 = actFormats.contains(MxFormat.FP8_E5M2)
+  def actSupportFp6_0 = actArrayFormats.contains(MxFormat.FP6_E2M3)
+  def actSupportFp6_1 = actArrayFormats.contains(MxFormat.FP6_E3M2)
+  def actSupportFp8_0 = actArrayFormats.contains(MxFormat.FP8_E4M3)
+  def actSupportFp8_1 = actArrayFormats.contains(MxFormat.FP8_E5M2)
   def weiSupportFp4   = weiFormats.contains(MxFormat.FP4)
-  def weiSupportFp6_0 = weiFormats.contains(MxFormat.FP6_E2M3)
-  def weiSupportFp6_1 = weiFormats.contains(MxFormat.FP6_E3M2)
-  def weiSupportFp8_0 = weiFormats.contains(MxFormat.FP8_E4M3)
-  def weiSupportFp8_1 = weiFormats.contains(MxFormat.FP8_E5M2)
+  def weiSupportFp6_0 = weiArrayFormats.contains(MxFormat.FP6_E2M3)
+  def weiSupportFp6_1 = weiArrayFormats.contains(MxFormat.FP6_E3M2)
+  def weiSupportFp8_0 = weiArrayFormats.contains(MxFormat.FP8_E4M3)
+  def weiSupportFp8_1 = weiArrayFormats.contains(MxFormat.FP8_E5M2)
 
   def formatSupportTable: Seq[(MxFormat, MxFormat, MxPEParams)] = {
     val acts = actFormats.toSeq.sortBy(_.label)

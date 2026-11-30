@@ -33,12 +33,12 @@ class MxHardfloatFMA(val config: MxConfig, val uniformBF16: Boolean = true,
   // Runtime selectors collapse to constants for single-format / single-mode configs.
   val actType: MxTypeBundle = if (config.needsRuntimeActType) io.type_a else {
     val t = Wire(new MxTypeBundle())
-    val f = config.actFormats.head
+    val f = config.actArrayFormats.head
     t.exp := f.expWidth.U; t.sig := f.sigWidth.U; t
   }
   val weiType: MxTypeBundle = if (config.needsRuntimeWeiType) io.type_w else {
     val t = Wire(new MxTypeBundle())
-    val f = config.weiFormats.head
+    val f = config.weiArrayFormats.head
     t.exp := f.expWidth.U; t.sig := f.sigWidth.U; t
   }
   val modeWire: mxMode = if (config.needsRuntimeMode) io.mode else {
@@ -58,8 +58,8 @@ class MxHardfloatFMA(val config: MxConfig, val uniformBF16: Boolean = true,
   // place a useful value on lane i (numOutputs > i). Narrower formats widen.
   val supportedPairs: Seq[(MxFormat, MxFormat, MxPEParams)] =
     (for {
-      a <- config.actFormats.toSeq
-      w <- config.weiFormats.toSeq
+      a <- config.actArrayFormats.toSeq
+      w <- config.weiArrayFormats.toSeq
       m =  MxPEParams.forFormatCombo(a, w)
       if config.modesSupported.contains(m)
     } yield (a, w, m))
@@ -98,7 +98,7 @@ class MxHardfloatFMA(val config: MxConfig, val uniformBF16: Boolean = true,
     extractHalves(io.in_weights,    config.inWeiBusWidth, f, i)
 
   def recForLane(i: Int, isAct: Boolean, tE: Int, tS: Int): UInt = {
-    val fmts      = if (isAct) config.actFormats else config.weiFormats
+    val fmts      = if (isAct) config.actArrayFormats else config.weiArrayFormats
     val typeWire  = if (isAct) actType else weiType
     val extract   = (f: MxFormat) => if (isAct) extractActLane(f, i) else extractWeiLane(f, i)
     val needsRt   = if (isAct) config.needsRuntimeActType else config.needsRuntimeWeiType
