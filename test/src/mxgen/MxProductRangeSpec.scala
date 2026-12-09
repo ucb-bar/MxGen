@@ -177,3 +177,47 @@ class MxProductOverflowSpec extends MxProductRangeBase {
     check(MxConfig.allAsym.copy(accFormat = Row0), 5, 3, 0xF, e5m2Vectors, e5m2Expect(row0Bits))
   }
 }
+
+/** Issue 2: on the BF16 row, products in [256, 448] come out as 448. The (4,4) product format follows hardfloat,
+  * which reserves biased exponent 15 (the [256, 512) binade) for inf/NaN, and MxPEOutToRaw saturates that whole
+  * binade to 1.75 * 2^8. Spike (and gemmini's Python golden) use OCP E4M3's top binade and clamp only |p| > 448,
+  * so 256 * 1.0 = 256 there. Rows 0-14 overflow to inf for |p| >= 256 either way. */
+class MxProductTopBinadeSpec extends MxProductRangeBase {
+  import SpikeMxRef._
+
+  behavior of "MxFpMul default path, productFormat (4,4): products in [256, 448] (gemmini mxGemmini PE)"
+
+  it should "keep every E4M3 x E4M3 product in [256, 448] on the BF16 row (accFormat (8,8)), as Spike does" in {
+    check(gemminiCfg(Row15), 4, 4, 0x1, e4m3Pairs((_, _, p) => p >= 256.0 && p <= 448.0), e4m3Expect(row15Bits))
+  }
+
+  // E3M2 in dual mode (mode 4): put each in-range pair on one lane at a time, the other operands at zero.
+  def e3m2Vectors: Seq[Vec4] =
+    for (a <- allE3M2; w <- allE3M2 if { val p = math.abs(e3m2(a) * e3m2(w)); p >= 256.0 && p <= 448.0 };
+         lane <- 0 until 4) yield {
+      val lbl = f"E3M2 0x$a%02X x 0x$w%02X lane$lane"
+      lane match {
+        case 0 => Vec4(a, 0, w, 0, lbl)
+        case 1 => Vec4(a, 0, 0, w, lbl)
+        case 2 => Vec4(0, a, w, 0, lbl)
+        case _ => Vec4(0, a, 0, w, lbl)
+      }
+    }
+  def e3m2Expect(v: Vec4): Seq[Int] =
+    Seq((v.a0, v.w0), (v.a0, v.w1), (v.a1, v.w0), (v.a1, v.w1)).map { case (a, w) => row15Bits(productE4M3(e3m2(a) * e3m2(w))) }
+
+  it should "keep every E3M2 x E3M2 product in [256, 448] on the BF16 row, on all four lanes" in {
+    check(gemminiCfg(Row15), 3, 3, 0xF, e3m2Vectors, e3m2Expect)
+  }
+
+  it should "keep the E5M2 product 16 x 16 = 256 on the BF16 row (MxConfig.allAsym)" in {
+    val v = Seq(Vec4(0x3C, 0x4C, 0x3C, 0x4C, "E5M2 (1,16)x(1,16)"))  // 1, 16, 16, 256
+    check(MxConfig.allAsym.copy(accFormat = Row15), 5, 3, 0xF, v,
+      x => Seq((x.a0, x.w0), (x.a0, x.w1), (x.a1, x.w0), (x.a1, x.w1)).map { case (a, w) => row15Bits(productE4M3(e5m2(a) * e5m2(w))) })
+  }
+
+  // Control: on the E4 rows [256, 448] overflows to inf in both models, before and after any fix.
+  it should "overflow every E4M3 x E4M3 product in [256, 448] to +-inf on an E4 row (control)" in {
+    check(gemminiCfg(Row0), 4, 4, 0x1, e4m3Pairs((_, _, p) => p >= 256.0 && p <= 448.0), e4m3Expect(row0Bits))
+  }
+}
