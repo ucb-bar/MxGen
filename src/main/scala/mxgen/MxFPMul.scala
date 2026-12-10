@@ -72,6 +72,12 @@ class MxFpMul(val config: MxConfig, lut: Boolean, val latency: Int = 0) extends 
     val trueExp = Mux(!nDir, expSigned - nExp.zext, expSigned + nExp.zext)
     trueExp >= SAT_EXP.S
   }
+  // The product sits in that top binade itself ([256, 512) for (4,4)). MxPEOutToRaw keeps the finite OCP E4M3
+  // values there (up to 448) instead of saturating them; see topBinade in MxPEOutToRaw.
+  def isTopBinade(expSigned: SInt, nExp: UInt, nDir: Bool): Bool = {
+    val trueExp = Mux(!nDir, expSigned - nExp.zext, expSigned + nExp.zext)
+    trueExp === SAT_EXP.S
+  }
 
   // latency=2: one reg before the adder + one reg inside MxPEAddRecFN.
   // fpnew maps `latency` directly to NumPipeRegs.
@@ -218,7 +224,8 @@ class MxFpMul(val config: MxConfig, lut: Boolean, val latency: Int = 0) extends 
       MxPEOutToRaw(productFmt.exp, productFmt.sig, out_signs(i),
         Mux(!shift_dir, out_e(i) -% rec_exp, out_e(i) +% rec_exp),
         rec_sig, peIsNaN, peZeroW(i) || isUnderflow(expSignedW(i), rec_exp, shift_dir),
-        isOverflow(expSignedW(i), rec_exp, shift_dir))
+        isOverflow(expSignedW(i), rec_exp, shift_dir),
+        isTopBinade(expSignedW(i), rec_exp, shift_dir))
     }) else None
 
     val out2Pairs = config.modesSupported.filter(_.numOutputs == 2)
@@ -250,7 +257,8 @@ class MxFpMul(val config: MxConfig, lut: Boolean, val latency: Int = 0) extends 
       MxPEOutToRaw(productFmt.exp, productFmt.sig, out_signs(ln),
         Mux(!shift_dir, peExpW(ln) -% rec_exp, peExpW(ln) +% rec_exp),
         rec_sig, peIsNaN, peZeroW(ln) || isUnderflow(expSignedW(esIdx), rec_exp, shift_dir),
-        isOverflow(expSignedW(esIdx), rec_exp, shift_dir))
+        isOverflow(expSignedW(esIdx), rec_exp, shift_dir),
+        isTopBinade(expSignedW(esIdx), rec_exp, shift_dir))
     }) else None
 
     val out1_toRec = if (config.needsOut1) Some({
@@ -260,7 +268,8 @@ class MxFpMul(val config: MxConfig, lut: Boolean, val latency: Int = 0) extends 
       MxPEOutToRaw(productFmt.exp, productFmt.sig, out_signs(0),
         Mux(!n._3, peExpW(0) -% n._2, peExpW(0) +% n._2),
         n._1, peIsNaN, peZeroW(0) || isUnderflow(expSignedW(0), n._2, n._3),
-        isOverflow(expSignedW(0), n._2, n._3))
+        isOverflow(expSignedW(0), n._2, n._3),
+        isTopBinade(expSignedW(0), n._2, n._3))
     }) else None
 
     def pipe[T <: chisel3.Data](sig: T, n: Int): T =
@@ -395,7 +404,7 @@ object MxPEOutToRaw {
   // CLZ on fractIn, which produced wrong sExp/sig for narrow precisions where the
   // product is already normalized by normalize() upstream.
   def apply(expWidth: Int, sigWidth: Int, sign: UInt, exp: UInt, sig: UInt, inputNaN: Bool, inputZero: Bool,
-            overflow: Bool): RawFloat = {
+            overflow: Bool, topBinade: Bool): RawFloat = {
     val expIn = exp(expWidth, 0)
     val fractIn = sig(sigWidth-2, 0)
 
@@ -405,7 +414,15 @@ object MxPEOutToRaw {
     val satExp  = (BigInt(3) << (expWidth - 1)).U((expWidth + 1).W)
     val satFrac = ((BigInt(1) << (sigWidth - 1)) - 2).U((sigWidth - 1).W)
     // overflow: product exponent past the special binade, which the (expWidth+1)-bit exp has already wrapped
-    val saturate      = (isSpecial || (overflow && !inputZero)) && !inputNaN
+    // OCP E4M3 top binade. gemmini's Spike model and Python golden treat the (4,4) product format as OCP E4M3
+    // (is_mx_fp8 in mx_product_saturate): biased exponent 15 holds finite values up to 1.110b x 2^8 = 448, and only
+    // |p| > 448 saturates. Keep a top-binade product whose fraction is not all ones; its adjustedExp (24) already
+    // encodes 2^8 in the raw float, as satExp does for 448. topBinade comes from the untruncated exponent and expIn
+    // from the 5-bit one; requiring both falls back to saturation if the two ever disagree.
+    val ocpTop  = expWidth == 4 && sigWidth == 4
+    val keepTop = if (ocpTop) topBinade && expIn === ((BigInt(1) << expWidth) - 1).U && !fractIn.andR && !inputZero
+                  else false.B
+    val saturate      = (isSpecial || (overflow && !inputZero)) && !keepTop && !inputNaN
     val effectiveZero = inputZero && !inputNaN
 
     val out = Wire(new RawFloat(expWidth, sigWidth))
